@@ -40,8 +40,6 @@ def db() -> sqlite3.Connection:
 
 
 def init_db():
-with db() as _c:
-    try: _c.execute("ALTER TABLE public_keys ADD COLUMN vnum TEXT DEFAULT ''")
     except Exception: pass -> None:
     with db() as conn:
         conn.execute(
@@ -83,8 +81,6 @@ with db() as _c:
 
 
 init_db()
-with db() as _c:
-    try: _c.execute("ALTER TABLE public_keys ADD COLUMN vnum TEXT DEFAULT ''")
     except Exception: pass
 
 
