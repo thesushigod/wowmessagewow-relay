@@ -20,10 +20,10 @@ from typing import Any, Dict, List, Set
 from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 
-DATA_DIR = Path("/tmp/wmw_data")
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-DB_PATH = DATA_DIR / "relay.db"
-BLOBS_DIR = DATA_DIR
+SERVER_DIR = Path(__file__).resolve().parent
+DB_PATH = SERVER_DIR / "relay.db"
+BLOBS_DIR = SERVER_DIR / "blobs"
+BLOBS_DIR.mkdir(parents=True, exist_ok=True)
 MAX_BLOB_BYTES = 100 * 1024 * 1024  # 100 MB
 CHUNK_SIZE = 64 * 1024              # 64 KB streaming chunks
 
@@ -39,7 +39,10 @@ def db() -> sqlite3.Connection:
     return conn
 
 
-def init_db() -> None:
+def init_db()
+with db() as _c:
+    try: _c.execute("ALTER TABLE public_keys ADD COLUMN vnum TEXT DEFAULT ''")
+    except Exception: pass -> None:
     with db() as conn:
         conn.execute(
             """CREATE TABLE IF NOT EXISTS envelopes (
@@ -73,12 +76,16 @@ def init_db() -> None:
                    key_id TEXT PRIMARY KEY,
                    xpub TEXT NOT NULL,
                    epk TEXT NOT NULL,
+                   vnum TEXT DEFAULT "",
                    updated_at REAL NOT NULL
                )"""
         )
 
 
 init_db()
+with db() as _c:
+    try: _c.execute("ALTER TABLE public_keys ADD COLUMN vnum TEXT DEFAULT ''")
+    except Exception: pass
 
 
 def _cleanup_expired_blobs() -> None:
@@ -98,11 +105,6 @@ def _cleanup_expired_blobs() -> None:
 @app.get("/health")
 async def health() -> Dict[str, Any]:
     return {"status": "ok", "mode": "zero-knowledge", "max_blob_bytes": MAX_BLOB_BYTES}
-
-
-@app.get("/")
-async def root() -> Dict[str, Any]:
-    return {"status": "ok"}
 
 
 async def _deliver(recipient_id: str, payload: Dict[str, Any]) -> bool:
@@ -159,21 +161,38 @@ async def post_envelope(payload: Dict[str, Any]) -> JSONResponse:
     return JSONResponse({"status": "accepted", "recipients": len(recipients)})
 
 
+def _vnum_for(epk: str, key_id: str) -> str:
+    import hashlib
+    h = hashlib.sha256((epk or key_id).encode()).digest()
+    num = (int.from_bytes(h[:8], "big") % 9000000000) + 1000000000
+    return str(num)
+
 @app.post("/api/keys")
 async def publish_public_key(payload: Dict[str, str]) -> JSONResponse:
-    """Publish a public key bundle so a friend code (wmw_...) can resolve public keys."""
     key_id = payload.get("key_id", "").strip()
     xpub = payload.get("xpub", "").strip()
     epk = payload.get("epk", "").strip()
     if not (key_id.startswith("wmw_") and len(xpub) == 64 and len(epk) == 64):
         raise HTTPException(status_code=400, detail="Invalid public key bundle")
+    vnum = "".join(c for c in payload.get("vnum", "") if c.isdigit()) or _vnum_for(epk, key_id)
     with db() as conn:
         conn.execute(
-            """INSERT INTO public_keys (key_id, xpub, epk, updated_at) VALUES (?,?,?,?)
-               ON CONFLICT(key_id) DO UPDATE SET xpub=excluded.xpub, epk=excluded.epk, updated_at=excluded.updated_at""",
-            (key_id, xpub, epk, time.time()),
+            """INSERT INTO public_keys (key_id, xpub, epk, vnum, updated_at) VALUES (?,?,?,?,?)
+               ON CONFLICT(key_id) DO UPDATE SET xpub=excluded.xpub, epk=excluded.epk, vnum=excluded.vnum, updated_at=excluded.updated_at""",
+            (key_id, xpub, epk, vnum, time.time()),
         )
-    return JSONResponse({"status": "ok", "key_id": key_id})
+    return JSONResponse({"status": "ok", "key_id": key_id, "vnum": vnum})
+
+@app.get("/api/number/{vnum}")
+async def get_by_virtual_number(vnum: str) -> JSONResponse:
+    digits = "".join(c for c in vnum if c.isdigit())
+    with db() as conn:
+        row = conn.execute(
+            "SELECT key_id, xpub, epk, vnum FROM public_keys WHERE vnum = ?", (digits,)
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Virtual number not found")
+    return JSONResponse(dict(row))
 
 
 @app.get("/api/keys/{key_id}")
@@ -315,9 +334,3 @@ async def ack_blob(blob_id: str, x_wmw_key_id: str = Header(default="")) -> JSON
 @app.on_event("startup")
 async def startup() -> None:
     _cleanup_expired_blobs()
-
-
-if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8010")))
