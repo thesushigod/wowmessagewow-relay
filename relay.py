@@ -40,7 +40,6 @@ def db() -> sqlite3.Connection:
 
 
 def init_db():
-    except Exception: pass -> None:
     with db() as conn:
         conn.execute(
             """CREATE TABLE IF NOT EXISTS envelopes (
@@ -81,7 +80,6 @@ def init_db():
 
 
 init_db()
-    except Exception: pass
 
 
 def _cleanup_expired_blobs() -> None:
